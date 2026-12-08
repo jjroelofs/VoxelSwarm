@@ -15,7 +15,7 @@ function sv(array $arr, string $key): string {
 }
 
 $adapter = $s['control_panel_adapter'] ?? 'local';
-$usesDomains = in_array($adapter, ['nginx', 'forge', 'cpanel', 'plesk', 'directadmin']);
+$usesDomains = in_array($adapter, ['nginx', 'apache', 'forge', 'cpanel', 'plesk', 'directadmin']);
 
 $inputClass = "block w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 text-sm text-zinc-900 dark:text-white placeholder-zinc-400 focus:border-orange-500 focus:outline-none focus:ring-1 focus:ring-orange-500 transition-shadow";
 $labelClass = "block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5";
@@ -61,6 +61,7 @@ $headerClass = "px-6 py-4 border-b border-zinc-100 dark:border-zinc-800/80 bg-zi
         <select class="<?= $inputClass ?> sw-select max-w-md" id="control_panel_adapter" name="control_panel_adapter" onchange="onAdapterChange()">
           <option value="local" <?= $adapter === 'local' ? 'selected' : '' ?>>Filesystem (Local)</option>
           <option value="nginx" <?= $adapter === 'nginx' ? 'selected' : '' ?>>Nginx (Direct Config)</option>
+          <option value="apache" <?= $adapter === 'apache' ? 'selected' : '' ?>>Apache (Root Helper)</option>
           <option value="forge" <?= $adapter === 'forge' ? 'selected' : '' ?>>Laravel Forge</option>
           <option value="cpanel" <?= $adapter === 'cpanel' ? 'selected' : '' ?>>cPanel / WHM</option>
           <option value="plesk" <?= $adapter === 'plesk' ? 'selected' : '' ?>>Plesk</option>
@@ -108,6 +109,17 @@ $headerClass = "px-6 py-4 border-b border-zinc-100 dark:border-zinc-800/80 bg-zi
               <span class="inline-flex items-center gap-1.5"><svg class="w-3.5 h-3.5 text-zinc-400" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg> SSL Key</span>
             </label>
             <input class="<?= $inputClass ?>" type="text" name="adapter_config[ssl_key_path]" placeholder="/etc/ssl/private/wildcard.key" value="<?= sv($ac, 'ssl_key_path') ?>">
+          </div>
+        </div>
+      </div>
+
+      <div id="adapter-apache" class="adapter-fields hidden">
+        <div class="bg-zinc-50 dark:bg-zinc-950 p-5 rounded-xl border border-zinc-200 dark:border-zinc-800/50 space-y-4">
+          <div>
+            <label class="<?= $labelClass ?>">Helper</label>
+            <input class="<?= $inputClass ?>" type="text" name="adapter_config[helper]"
+                   placeholder="/usr/local/sbin/voxelswarm-site" value="<?= sv($ac, 'helper') ?>">
+            <p class="<?= $hintClass ?>">The root helper from deploy/apache, allowed for the PHP user in sudoers. It writes the vhosts and gets the certificates.</p>
           </div>
         </div>
       </div>
@@ -348,7 +360,7 @@ $headerClass = "px-6 py-4 border-b border-zinc-100 dark:border-zinc-800/80 bg-zi
   /* ── Adapter switching ─────────────────────────────────────── */
   function onAdapterChange() {
     const val = document.getElementById('control_panel_adapter').value;
-    const usesDomains = ['nginx', 'forge', 'cpanel', 'plesk', 'directadmin'].includes(val);
+    const usesDomains = ['nginx', 'apache', 'forge', 'cpanel', 'plesk', 'directadmin'].includes(val);
 
     document.querySelectorAll('.adapter-fields').forEach(el => el.classList.add('hidden'));
     const target = document.getElementById('adapter-' + val);

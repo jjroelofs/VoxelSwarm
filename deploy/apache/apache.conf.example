@@ -1,0 +1,6 @@
+# /etc/voxelswarm/apache.conf: read by /usr/local/sbin/voxelswarm-site (shell syntax, owned by root).
+BASE_DOMAIN=swarm.example.com          # instances answer on <slug>.$BASE_DOMAIN; must equal the base domain in Deployment
+INSTANCES_ROOT=/srv/voxelswarm/storage/instances
+FPM_SOCKET=/run/php/voxelswarm.sock    # the PHP-FPM pool that runs the instances
+SERVER_IPS="127.0.0.1 ::1 203.0.113.10"  # this server's addresses: the installer of a new instance answers only to them
+CERTBOT_EMAIL=ops@example.com          # only needed when certbot has no account yet

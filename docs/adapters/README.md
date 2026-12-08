@@ -8,6 +8,7 @@ VoxelSwarm uses an adapter system to create hosting accounts and configure your 
 |---------|--------|----------|
 | [Local](local.md) | ✅ Working | Development with Laravel Herd or Valet |
 | [Nginx](nginx.md) | ✅ Working | Direct server access, raw VPS |
+| [Apache](apache.md) | ✅ Working | Your own server with Apache and PHP-FPM |
 | [Laravel Forge](forge.md) | 🧪 Testing | Forge-managed servers |
 | [cPanel/WHM](cpanel.md) | 🧪 Testing | Shared/reseller hosting with cPanel |
 | [Plesk](plesk.md) | 🧪 Testing | Plesk-managed hosting |

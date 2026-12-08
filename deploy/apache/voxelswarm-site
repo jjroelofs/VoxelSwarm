@@ -1,0 +1,245 @@
+#!/bin/bash
+# voxelswarm-site: the root helper behind VoxelSwarm's Apache adapter.
+#
+# The PHP user of VoxelSwarm may run exactly this command with sudo. It validates its arguments, writes one Apache
+# vhost per instance, gets a Let's Encrypt certificate over HTTP-01 and reloads Apache only after a passing config
+# test; a failing step puts the previous vhost back.
+#
+#   voxelswarm-site create <slug> <document-root>
+#   voxelswarm-site remove <slug>
+#   voxelswarm-site pause <slug> | resume <slug>
+#   voxelswarm-site domain-add <slug> <domain> | domain-remove <slug> <domain>
+#   voxelswarm-site check
+#
+# Settings come from /etc/voxelswarm/apache.conf (see apache.conf.example). Per instance it keeps a state file in
+# $STATE_DIR/<slug>.state and includes $STATE_DIR/<slug>/*.conf inside the HTTPS vhost for site-specific additions
+# (redirect maps, extra aliases, Basic auth).
+set -euo pipefail
+umask 022
+
+BASE_DOMAIN=''
+INSTANCES_ROOT=''
+FPM_SOCKET='/run/php/voxelswarm.sock'
+SERVER_IPS='127.0.0.1 ::1'
+STATE_DIR='/etc/voxelswarm/sites'
+ACME_ROOT='/var/lib/voxelswarm/acme'
+PAUSED_ROOT='/var/lib/voxelswarm/paused'
+CERTBOT_EMAIL=''
+CONF_FILE="${VOXELSWARM_APACHE_CONF:-/etc/voxelswarm/apache.conf}"
+[ -r "$CONF_FILE" ] && . "$CONF_FILE"
+
+die() { echo "voxelswarm-site: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run as root"
+[ -n "$BASE_DOMAIN" ] && [ -n "$INSTANCES_ROOT" ] || die "BASE_DOMAIN and INSTANCES_ROOT must be set in $CONF_FILE"
+
+valid_slug() { [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; }
+valid_domain() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] && [ ${#1} -le 253 ]; }
+
+state_file() { echo "$STATE_DIR/$1.state"; }
+vhost_file() { echo "/etc/apache2/sites-available/vs-$1.conf"; }
+
+# State: three lines, root=, paused=, domains= (space separated, the first is the primary address).
+read_state() {
+    ROOT='' PAUSED=0 DOMAINS=''
+    local file key value
+    file=$(state_file "$1")
+    [ -f "$file" ] || return 1
+    while IFS='=' read -r key value; do
+        case "$key" in
+            root) ROOT=$value ;;
+            paused) PAUSED=$value ;;
+            domains) DOMAINS=$value ;;
+        esac
+    done < "$file"
+}
+write_state() {
+    mkdir -p "$STATE_DIR"
+    printf 'root=%s\npaused=%s\ndomains=%s\n' "$ROOT" "$PAUSED" "$DOMAINS" > "$(state_file "$1").tmp"
+    mv "$(state_file "$1").tmp" "$(state_file "$1")"
+}
+
+# Is this name pointed at this server? Used to add the www variant of an apex domain only when it resolves here.
+resolves_here() {
+    local ip
+    for ip in $(getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u); do
+        [[ " $SERVER_IPS " == *" $ip "* ]] && return 0
+    done
+    return 1
+}
+
+render() {
+    local slug=$1 sub="$1.$BASE_DOMAIN" primary aliases name cert key root
+    primary=$sub
+    [ -n "$DOMAINS" ] && primary=${DOMAINS%% *}
+    aliases=''
+    for name in $sub $DOMAINS; do [ "$name" != "$primary" ] && aliases="$aliases $name"; done
+    cert="/etc/letsencrypt/live/vs-$slug/fullchain.pem"
+    key="/etc/letsencrypt/live/vs-$slug/privkey.pem"
+    root=$ROOT
+    [ "$PAUSED" = 1 ] && root=$PAUSED_ROOT
+    cat <<CONF
+# Written by voxelswarm-site for instance $slug; edits are overwritten. Additions go in $STATE_DIR/$slug/*.conf.
+<VirtualHost *:80>
+    ServerName $primary
+$( [ -n "$aliases" ] && echo "    ServerAlias$aliases" )
+    DocumentRoot $ACME_ROOT
+    Alias /.well-known/acme-challenge/ $ACME_ROOT/.well-known/acme-challenge/
+    <Directory $ACME_ROOT>
+        AllowOverride None
+        Require all granted
+    </Directory>
+    <IfFile $cert>
+        RewriteEngine On
+        RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+        RewriteRule ^ https://$primary%{REQUEST_URI} [R=301,L]
+    </IfFile>
+</VirtualHost>
+
+<IfFile $cert>
+<VirtualHost *:443>
+    ServerName $primary
+$( [ -n "$aliases" ] && echo "    ServerAlias$aliases" )
+    SSLEngine on
+    SSLCertificateFile $cert
+    SSLCertificateKeyFile $key
+    IncludeOptional /etc/letsencrypt/options-ssl-apache.conf
+
+    RewriteEngine On
+    RewriteCond %{HTTP_HOST} !^$(echo "$primary" | sed 's/\./\\./g')\$ [NC]
+    RewriteRule ^ https://$primary%{REQUEST_URI} [R=301,L]
+
+    DocumentRoot $root
+    DirectoryIndex index.php index.html
+    <Directory $root>
+        Options -Indexes +FollowSymLinks
+        AllowOverride All
+        CGIPassAuth On
+        Require all granted
+    </Directory>
+    <FilesMatch "\.php$">
+        SetHandler "proxy:unix:$FPM_SOCKET|fcgi://localhost"
+    </FilesMatch>
+    ProxyTimeout 600
+
+    # Agent instructions and history may live in the site folder; they are not for visitors.
+    RedirectMatch 404 ^/(AGENTS\.md|CLAUDE\.md|\.claude/|\.git)
+    # A fresh instance installs only from this server, so nobody else can claim it.
+    <LocationMatch "^/_studio/(install\.php|api/install)">
+        Require ip $SERVER_IPS
+    </LocationMatch>
+CONF
+    if [ "$PAUSED" = 1 ]; then
+        cat <<CONF
+    RewriteCond %{ENV:REDIRECT_STATUS} ^\$
+    RewriteRule ^ - [R=503,L]
+    ErrorDocument 503 /paused.html
+CONF
+    else
+        echo "    IncludeOptional $STATE_DIR/$slug/*.conf"
+    fi
+    cat <<CONF
+    ErrorLog \${APACHE_LOG_DIR}/vs-$slug-error.log
+    CustomLog \${APACHE_LOG_DIR}/vs-$slug-access.log combined
+</VirtualHost>
+</IfFile>
+CONF
+}
+
+# Write the vhost, test the whole config and reload; put the previous vhost back when the test fails.
+apply() {
+    local slug=$1 file backup=''
+    file=$(vhost_file "$slug")
+    if [ -f "$file" ]; then backup=$(mktemp); cp "$file" "$backup"; fi
+    render "$slug" > "$file.tmp"
+    mv "$file.tmp" "$file"
+    a2ensite -q "vs-$slug" >/dev/null
+    if ! out=$(apachectl configtest 2>&1); then
+        if [ -n "$backup" ]; then mv "$backup" "$file"; else a2dissite -q "vs-$slug" >/dev/null; rm -f "$file"; fi
+        echo "voxelswarm-site: Apache config test failed, vhost restored: $out" >&2
+        return 1
+    fi
+    [ -n "$backup" ] && rm -f "$backup"
+    systemctl reload apache2
+}
+
+certificate() {
+    local slug=$1 name args=()
+    for name in "$slug.$BASE_DOMAIN" $DOMAINS; do args+=(-d "$name"); done
+    [ -n "$CERTBOT_EMAIL" ] && args+=(-m "$CERTBOT_EMAIL" --agree-tos)
+    certbot certonly --webroot -w "$ACME_ROOT" --cert-name "vs-$slug" "${args[@]}" \
+        --non-interactive --keep-until-expiring --expand --quiet --deploy-hook 'systemctl reload apache2' || {
+        echo "voxelswarm-site: certificate for vs-$slug failed; check that every name points here" >&2
+        return 1
+    }
+    systemctl reload apache2
+}
+
+action=${1:-}
+slug=${2:-}
+case "$action" in
+    check)
+        [ -S "$FPM_SOCKET" ] || die "PHP-FPM socket $FPM_SOCKET not found"
+        [ -d "$INSTANCES_ROOT" ] || die "instances root $INSTANCES_ROOT not found"
+        apachectl configtest >/dev/null 2>&1 || die "Apache config test fails"
+        echo "Apache adapter ready: instances on *.$BASE_DOMAIN from $INSTANCES_ROOT"
+        exit 0 ;;
+    create|remove|pause|resume|domain-add|domain-remove) ;;
+    *) die "unknown action '$action'" ;;
+esac
+valid_slug "$slug" || die "invalid slug '$slug'"
+mkdir -p "$ACME_ROOT" "$PAUSED_ROOT" "$STATE_DIR"
+[ -f "$PAUSED_ROOT/paused.html" ] || printf '<!doctype html><meta charset="utf-8"><title>Paused</title><p>This site is paused.</p>\n' > "$PAUSED_ROOT/paused.html"
+
+case "$action" in
+    create)
+        dir=$(realpath -e -- "${3:-}" 2>/dev/null) || die "document root not found"
+        [ "$dir" = "$(realpath -e -- "$INSTANCES_ROOT")/$slug" ] || die "document root must be $INSTANCES_ROOT/$slug"
+        read_state "$slug" || { PAUSED=0; DOMAINS=''; }
+        ROOT=$dir
+        write_state "$slug"
+        apply "$slug" || exit 1
+        certificate "$slug" || exit 1
+        echo "created $slug.$BASE_DOMAIN" ;;
+    remove)
+        if [ -f "$(vhost_file "$slug")" ]; then
+            a2dissite -q "vs-$slug" >/dev/null || true
+            rm -f "$(vhost_file "$slug")"
+            systemctl reload apache2
+        fi
+        rm -rf "$(state_file "$slug")" "${STATE_DIR:?}/$slug"
+        [ -d "/etc/letsencrypt/live/vs-$slug" ] && certbot delete --cert-name "vs-$slug" --non-interactive --quiet
+        echo "removed $slug" ;;
+    pause|resume)
+        read_state "$slug" || die "unknown instance $slug"
+        PAUSED=0; [ "$action" = pause ] && PAUSED=1
+        write_state "$slug"
+        apply "$slug" || exit 1
+        echo "${action}d $slug" ;;
+    domain-add|domain-remove)
+        domain=${3:-}
+        valid_domain "$domain" || die "invalid domain '$domain'"
+        [[ "$domain" == *".$BASE_DOMAIN" ]] && die "$domain is under the platform domain"
+        read_state "$slug" || die "unknown instance $slug"
+        names=" $DOMAINS "
+        www="www.$domain"
+        [[ "$domain" == www.* ]] && www=''
+        if [ "$action" = domain-add ]; then
+            [[ "$names" == *" $domain "* ]] || names="$names$domain "
+            [ -n "$www" ] && [[ "$names" != *" $www "* ]] && resolves_here "$www" && names="$names$www "
+        else
+            names=${names// $domain / }
+            [ -n "$www" ] && names=${names// $www / }
+        fi
+        # The plain-HTTP vhost must answer for a new name before Let's Encrypt can check it: write the vhost first and
+        # go back to the previous names when the certificate fails.
+        previous=$DOMAINS
+        DOMAINS=$(echo $names)
+        write_state "$slug"
+        if ! apply "$slug" || ! certificate "$slug"; then
+            DOMAINS=$previous
+            write_state "$slug"
+            apply "$slug" || true
+            exit 1
+        fi
+        echo "$slug: ${DOMAINS:-no custom domains}" ;;
+esac
