@@ -9,7 +9,8 @@ VoxelSwarm's PHP user never writes web server config. The adapter runs one root 
 - `https://<slug>.<base domain>`, and with a custom domain that domain as the primary address: every other name (the subdomain, `www.`) redirects to it. The `www.` variant of an apex domain is added when it already points at the server.
 - PHP through the FPM socket in `FPM_SOCKET`, a 600-second proxy timeout for long Studio requests and `CGIPassAuth` for the MCP endpoint's bearer tokens.
 - `/_studio/install.php` and the install API answer only to `SERVER_IPS`, so nobody can claim a fresh instance before you install it.
-- `AGENTS.md`, `CLAUDE.md`, `.claude/` and `.git` in the site folder answer 404.
+- `meta.json`, and `AGENTS.md`, `CLAUDE.md`, `.claude/` and `.git` in the site folder, answer 404.
+- After updating the helper, `voxelswarm-site refresh <slug>` rewrites an instance's vhost.
 - Pausing serves `paused.html` with status 503 on every name of the instance.
 - Site-specific additions (redirect maps, Basic auth, extra aliases) go in `/etc/voxelswarm/sites/<slug>/*.conf`; the helper includes them inside the HTTPS vhost and never touches them.
 

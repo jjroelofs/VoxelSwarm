@@ -9,6 +9,7 @@
 #   voxelswarm-site remove <slug>
 #   voxelswarm-site pause <slug> | resume <slug>
 #   voxelswarm-site domain-add <slug> <domain> | domain-remove <slug> <domain>
+#   voxelswarm-site refresh <slug>       rewrite the vhost from the current template (after updating this helper)
 #   voxelswarm-site check
 #
 # Settings come from /etc/voxelswarm/apache.conf (see apache.conf.example). Per instance it keeps a state file in
@@ -121,8 +122,8 @@ $( [ -n "$aliases" ] && echo "    ServerAlias$aliases" )
     </FilesMatch>
     ProxyTimeout 600
 
-    # Agent instructions and history may live in the site folder; they are not for visitors.
-    RedirectMatch 404 ^/(AGENTS\.md|CLAUDE\.md|\.claude/|\.git)
+    # VoxelSwarm's meta.json and any agent instructions or history in the site folder are not for visitors.
+    RedirectMatch 404 ^/(meta\.json$|AGENTS\.md|CLAUDE\.md|\.claude/|\.git)
     # A fresh instance installs only from this server, so nobody else can claim it.
     <LocationMatch "^/_studio/(install\.php|api/install)">
         Require ip $SERVER_IPS
@@ -183,7 +184,7 @@ case "$action" in
         apachectl configtest >/dev/null 2>&1 || die "Apache config test fails"
         echo "Apache adapter ready: instances on *.$BASE_DOMAIN from $INSTANCES_ROOT"
         exit 0 ;;
-    create|remove|pause|resume|domain-add|domain-remove) ;;
+    create|remove|pause|resume|refresh|domain-add|domain-remove) ;;
     *) die "unknown action '$action'" ;;
 esac
 valid_slug "$slug" || die "invalid slug '$slug'"
@@ -209,12 +210,13 @@ case "$action" in
         rm -rf "$(state_file "$slug")" "${STATE_DIR:?}/$slug"
         [ -d "/etc/letsencrypt/live/vs-$slug" ] && certbot delete --cert-name "vs-$slug" --non-interactive --quiet
         echo "removed $slug" ;;
-    pause|resume)
+    pause|resume|refresh)
         read_state "$slug" || die "unknown instance $slug"
-        PAUSED=0; [ "$action" = pause ] && PAUSED=1
+        [ "$action" = pause ] && PAUSED=1
+        [ "$action" = resume ] && PAUSED=0
         write_state "$slug"
         apply "$slug" || exit 1
-        echo "${action}d $slug" ;;
+        echo "$action: $slug" ;;
     domain-add|domain-remove)
         domain=${3:-}
         valid_domain "$domain" || die "invalid domain '$domain'"
